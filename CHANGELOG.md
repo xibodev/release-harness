@@ -2,7 +2,9 @@
 
 User-visible changes and upgrade considerations.
 
-## 3.0.0-beta.2 — unreleased
+## 3.0.0-beta.2 — published 2026-12-20
+
+[GitHub prerelease](https://github.com/xibodev/release-harness/releases/tag/v3.0.0-beta.2)
 
 ### Fixed
 

@@ -10,7 +10,7 @@ that must hold, and any exact cross-subject contracts its meaning depends on.
 Bindings say where to exercise it. Runs seal what was observed, adjudicate it
 without AI, and leave a verifiable chain of custody.
 
-Release-Harness **3.0.0-beta.1 is publicly available as the continuous-lifecycle beta**.
+Release-Harness **3.0.0-beta.2 is publicly available as the continuous-lifecycle beta**.
 Stable readiness remains intentionally unclaimed.
 
 [Getting started](#getting-started) · [Release history](CHANGELOG.md) ·
@@ -19,13 +19,13 @@ Stable readiness remains intentionally unclaimed.
 ## Install the beta
 
 ```bash
-npm install -D @xibodev/release-harness@3.0.0-beta.1
+npm install -D @xibodev/release-harness@3.0.0-beta.2
 ```
 
 Node.js 20 is the CI-tested baseline. Package metadata permits Node.js 18 and
 later, but that range is not a claim that every version has equivalent coverage.
 
-## Continuous lifecycle in 3.0.0-beta.1
+## Continuous lifecycle in 3.0.0-beta.2
 
 This prerelease carries accepted intent across later sessions and checkouts:
 
