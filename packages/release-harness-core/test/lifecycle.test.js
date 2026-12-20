@@ -9,6 +9,7 @@
 // appropriate for exact source. Confirmation is separate and attributable.
 
 import assert from 'node:assert';
+import { validateChangeReview } from '../src/validator.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -354,6 +355,58 @@ console.log('\nContinuous lifecycle core\n');
   assert.ok(readiness.reasons.some((x) => x.code === 'REVIEW_TAMPERED'));
   fs.rmSync(cwd, { recursive: true, force: true });
   pass('L-9', 'editing a confirmed review invalidates exact confirmation');
+}
+
+// Git raw -z emits two paths after a rename, then the next record's metadata.
+{
+  const cwd = repo();
+  try {
+    git(cwd, ['mv', 'app.js', 'new app.js']);
+    fs.appendFileSync(path.join(cwd, 'test.js'), '// changed\n');
+    fs.writeFileSync(path.join(cwd, 'z.js'), '// added\n');
+    git(cwd, ['add', '.']);
+    git(cwd, ['commit', '-m', 'rename and edit']);
+    const source = captureGitSource(cwd, { baseRef: 'HEAD~1' });
+    assert.equal(source.status, 'established');
+    assert.deepStrictEqual(source.changed_paths.map(({ status, path }) => [status, path]), [
+      ['renamed', 'new app.js'], ['modified', 'test.js'], ['added', 'z.js'],
+    ]);
+    const rename = source.changed_paths[0];
+    assert.equal(rename.old_path, 'app.js');
+    assert.equal(rename.old_blob, git(cwd, ['rev-parse', 'HEAD~1:app.js']));
+    assert.equal(rename.new_blob, git(cwd, ['rev-parse', 'HEAD:new app.js']));
+    validateChangeReview(review(source, { mode: 'change' }));
+
+    // Earlier reviews have no old_path and must still validate unchanged.
+    const legacy = review(structuredClone(source), { mode: 'change' });
+    delete legacy.sources[0].changed_paths[0].old_path;
+    const digest = reviewDigest(legacy);
+    validateChangeReview(legacy);
+    assert.equal(reviewDigest(legacy), digest);
+    pass('L-10', 'rename keeps both paths, both blob IDs and all following changes');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+// Git must consider lifecycle state out of scope before matching renames.
+{
+  const cwd = repo();
+  try {
+    fs.mkdirSync(path.join(cwd, '.release-harness'));
+    git(cwd, ['mv', 'app.js', '.release-harness/app.js']);
+    git(cwd, ['commit', '-m', 'move out of product scope']);
+    const changes = () => captureGitSource(cwd, { baseRef: 'HEAD~1' }).changed_paths;
+    assert.deepStrictEqual(changes().map(({ status, path }) => [status, path]), [['deleted', 'app.js']]);
+    git(cwd, ['mv', '.release-harness/app.js', 'back.js']);
+    git(cwd, ['commit', '-m', 'move into product scope']);
+    const incoming = changes();
+    assert.deepStrictEqual(incoming.map(({ status, path }) => [status, path]), [['added', 'back.js']]);
+    assert.ok(!('old_path' in incoming[0]));
+    pass('L-11', 'moves across the lifecycle boundary expose only product additions or deletions');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
 }
 
 console.log(`\n  ${results.length} lifecycle-core checks passed\n`);

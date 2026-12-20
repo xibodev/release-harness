@@ -32,6 +32,17 @@ jobs:
           node-version: 20
           registry-url: 'https://registry.npmjs.org'
 
+      - name: Check npm access on a main branch dry run
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.ref == 'refs/heads/main' && github.repository == 'xibodev/release-harness' }}
+        working-directory: ${{ runner.temp }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if ! npm whoami --registry=https://registry.npmjs.org --logs-max=0 >/dev/null 2>&1; then
+            echo "::error::Unable to authenticate to npm. Check the publishing credential before tagging."
+            exit 1
+          fi
+
       - name: Install dependencies
         run: npm ci
 
@@ -80,3 +91,4 @@ jobs:
         with:
           files: dist-tarballs/*.tgz
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-beta.') }}

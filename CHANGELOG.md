@@ -2,6 +2,19 @@
 
 User-visible changes and upgrade considerations.
 
+## 3.0.0-beta.2 — unreleased
+
+### Fixed
+
+- When a Git comparison includes a rename, review generation now records
+  the destination and all later changes. Move detection excludes lifecycle
+  state, so only the product side of a move across that boundary appears.
+- Rename and copy records use `path` for the destination and `old_path` for
+  the source. Update the CLI, core and schemas together before reading new
+  records. Existing reviews remain valid. If an earlier comparison included
+  a rename, check the complete Git diff and create a new review if needed.
+  Preserve confirmed reviews and sealed evidence.
+
 ## 1.2.0-beta.1 — published 2026-09-13
 
 [GitHub prerelease](https://github.com/xibodev/release-harness/releases/tag/v1.2.0-beta.1)
