@@ -280,10 +280,15 @@
             "modified",
             "deleted",
             "renamed",
+            "copied",
             "type_changed"
           ]
         },
         "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "old_path": {
           "type": "string",
           "minLength": 1
         },

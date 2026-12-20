@@ -138,18 +138,29 @@ export function captureGitSource(cwd, {
 
   const changed_paths = [];
   if (merge_base) {
-    const diff = runGit(cwd, ['diff', '--raw', '-z', '--no-abbrev', '--find-renames', merge_base, 'HEAD']);
-    if (!diff.ok) {
-      return { source_id, status: 'not_established', reason: 'Changed paths could not be enumerated.' };
-    }
-    const fields = diff.value.split('\0').filter(Boolean);
-    for (let i = 0; i < fields.length; i += 2) {
-      const meta = fields[i];
-      const file = fields[i + 1];
-      const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/.exec(meta);
-      if (!m || !file || file.startsWith('.release-harness/')) continue;
-      const status = { A: 'added', M: 'modified', D: 'deleted', R: 'renamed', T: 'type_changed' }[m[5]] ?? 'modified';
-      changed_paths.push({ status, path: file, old_blob: m[3], new_blob: m[4] });
+    // Exclude lifecycle state before rename detection so moves across its
+    // boundary appear as additions or deletions on the product side only.
+    const diff = runGit(cwd, [
+      'diff', '--raw', '-z', '--no-abbrev', '--find-renames', merge_base, 'HEAD',
+      '--', ':(top,exclude).release-harness',
+    ]);
+    const unavailable = { source_id, status: 'not_established', reason: 'Changed paths could not be enumerated.' };
+    if (!diff.ok) return unavailable;
+    const fields = diff.value.split('\0');
+    if (fields.pop() !== '') return unavailable;
+    for (let i = 0; i < fields.length;) {
+      const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/.exec(fields[i++]);
+      if (!m) return unavailable;
+      // Raw -z has one path, except R and C have a source and a destination.
+      const status = { A: 'added', M: 'modified', D: 'deleted', R: 'renamed', C: 'copied', T: 'type_changed' }[m[5]];
+      const pair = m[5] === 'R' || m[5] === 'C';
+      const first = fields[i++];
+      const file = pair ? fields[i++] : first;
+      if (!status || !first || !file) return unavailable;
+      changed_paths.push({
+        status, path: file, ...(pair ? { old_path: first } : {}),
+        old_blob: m[3], new_blob: m[4],
+      });
     }
     changed_paths.sort((a, b) => a.path.localeCompare(b.path));
   }

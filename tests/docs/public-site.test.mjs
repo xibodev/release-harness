@@ -275,7 +275,7 @@ test('repository Markdown links resolve locally', () => {
 
 test('public docs describe the beta and only the current command surface', () => {
   const version = JSON.parse(read('packages/release-harness/package.json')).version;
-  assert.equal(version, '3.0.0-beta.1');
+  assert.equal(version, '3.0.0-beta.2');
   const releaseNotes = read('CHANGELOG.md');
   const forbidden = /\b(?:run-local|check-pr|release-conductor|scenario-compiler|fix-planner|fix-executor)\b|topology\.json|origins\.json/;
   const productDocs = ['README.md', 'docs/index.html', 'docs/docs.html'];
