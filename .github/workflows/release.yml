@@ -9,86 +9,143 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Dry run (validate and pack without publishing)'
-        required: false
-        default: false
+        description: 'Validate and pack only. Publishing requires a matching tag on main.'
+        required: true
+        default: true
         type: boolean
 
+permissions:
+  contents: read
+
 jobs:
-  test-and-publish:
-    name: Test & Publish to npm
+  prepare:
+    name: Test and pack
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.dry_run)
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      manifest: ${{ steps.pack.outputs.manifest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - run: npm ci
+      - run: npm run build:site
+      - run: npm test
+
+      - name: Validate the package set and tag, then prepare checksums
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./packages/release-harness/package.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" || "$GITHUB_REF_NAME" == "release-harness-v$version" ]]
+          fi
+          mkdir dist-tarballs
+          for name in release-harness-schemas release-harness-core release-harness; do
+            npm pack --pack-destination dist-tarballs "./packages/$name"
+            tarball="./dist-tarballs/xibodev-$name-$version.tgz"
+            tar -xOf "$tarball" package/package.json | node -e '
+              const assert = require("node:assert/strict");
+              const pkg = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+              const [name, version] = process.argv.slice(1);
+              assert.equal(pkg.name, "@xibodev/" + name);
+              assert.equal(pkg.version, version);
+              const internal = Object.entries(pkg.dependencies ?? {}).filter(([id]) => id.startsWith("@xibodev/"));
+              const expected = name === "release-harness-schemas" ? {} : { "@xibodev/release-harness-schemas": version };
+              if (name === "release-harness") expected["@xibodev/release-harness-core"] = version;
+              assert.deepEqual(Object.fromEntries(internal), expected);
+            ' "$name" "$version"
+            npm publish "$tarball" --dry-run --ignore-scripts --access public --tag beta
+          done
+          cd dist-tarballs
+          test "$(find . -mindepth 1 | wc -l)" -eq 3
+          sha256sum *.tgz > SHA256SUMS
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "manifest=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Store the checked packages for this tag
+        id: upload
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages-${{ github.run_attempt }}
+          path: dist-tarballs/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish verified beta tarballs
+    needs: prepare
+    if: github.repository == 'xibodev/release-harness' && github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+          path: packages
+
+      - name: Check main and publish in dependency order using npm trusted publishing
+        shell: bash
+        working-directory: packages
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MANIFEST: ${{ needs.prepare.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          main=$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)
+          [[ "$main" == "$GITHUB_SHA" ]]
+          echo "$MANIFEST  SHA256SUMS" | sha256sum --check
+          sha256sum --check SHA256SUMS
+          for name in release-harness-schemas release-harness-core release-harness; do
+            npm publish "./xibodev-$name-$VERSION.tgz" --ignore-scripts --access public --provenance --tag beta
+          done
+
+  release:
+    name: Attach the same packages to the GitHub prerelease
+    needs: [prepare, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      id-token: write
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         with:
-          node-version: 20
-          registry-url: 'https://registry.npmjs.org'
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+          path: packages
 
-      - name: Check npm access on a main branch dry run
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.ref == 'refs/heads/main' && github.repository == 'xibodev/release-harness' }}
-        working-directory: ${{ runner.temp }}
+      - name: Verify release assets
+        working-directory: packages
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          MANIFEST: ${{ needs.prepare.outputs.manifest }}
         run: |
-          if ! npm whoami --registry=https://registry.npmjs.org --logs-max=0 >/dev/null 2>&1; then
-            echo "::error::Unable to authenticate to npm. Check the publishing credential before tagging."
-            exit 1
-          fi
+          test "$(find . -mindepth 1 | wc -l)" -eq 4
+          echo "$MANIFEST  SHA256SUMS" | sha256sum --check
+          sha256sum --check SHA256SUMS
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Validate public documentation
-        run: npm run test:docs
-
-      - name: Build public site allowlist
-        run: npm run build:site
-
-      - name: Validate schemas
-        run: npm run test:schemas
-
-      - name: Validate core, CLI, self-adoption and platform behavior
-        run: npm run test:core
-
-      - name: Pack and test an independent consumer
-        run: npm run test:install
-
-      - name: Build release tarballs
-        run: |
-          mkdir -p dist-tarballs
-          npm pack --pack-destination dist-tarballs ./packages/release-harness-schemas
-          npm pack --pack-destination dist-tarballs ./packages/release-harness-core
-          npm pack --pack-destination dist-tarballs ./packages/release-harness
-
-      - name: Publish packages to npm in dependency order
-        if: ${{ !inputs.dry_run }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          echo "Publishing @xibodev/release-harness-schemas..."
-          cd packages/release-harness-schemas
-          npm publish --access public --provenance --tag beta
-          
-          echo "Publishing @xibodev/release-harness-core..."
-          cd ../release-harness-core
-          npm publish --access public --provenance --tag beta
-          
-          echo "Publishing @xibodev/release-harness (Public Facade)..."
-          cd ../release-harness
-          npm publish --access public --provenance --tag beta
-
-      - name: Create GitHub release
-        if: ${{ !inputs.dry_run && startsWith(github.ref, 'refs/tags/') }}
-        uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v2
         with:
-          files: dist-tarballs/*.tgz
+          files: |
+            packages/*.tgz
+            packages/SHA256SUMS
+          fail_on_unmatched_files: true
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-beta.') }}
+          prerelease: true
